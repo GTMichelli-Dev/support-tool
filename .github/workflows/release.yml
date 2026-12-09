@@ -1,0 +1,48 @@
+name: Release
+
+# git tag v1.0.0 && git push origin v1.0.0
+#
+# Single-file, self-contained builds: nothing to install on the technician's
+# computer. Cross-published from one Linux runner.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Publish
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          mkdir -p dist
+          for RID in win-x64 linux-x64 osx-arm64; do
+            dotnet publish src/SupportTool -c Release -r "$RID" --self-contained \
+              -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true \
+              -p:DebugType=none -p:Version="$V" -o "out/$RID"
+            cp README.md "out/$RID/"
+            if [ "$RID" = "win-x64" ]; then
+              (cd "out/$RID" && zip -q "../../dist/support-tool-$RID.zip" support-tool.exe README.md)
+            else
+              chmod +x "out/$RID/support-tool"
+              tar -czf "dist/support-tool-$RID.tar.gz" -C "out/$RID" support-tool README.md
+            fi
+          done
+          ls -l dist
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --notes \
+            "Download the file for your computer, unzip it, and see the README for installing your key and signing in."

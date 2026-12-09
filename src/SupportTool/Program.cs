@@ -1,0 +1,462 @@
+using System.Diagnostics;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace SupportTool;
+
+/// <summary>
+/// Makes the one-time codes a technician uses to sign in to Foundation as
+/// "support". See README.md for the whole picture.
+///
+///   init       create the company master key (once, by whoever runs support)
+///   issue      give a technician their own key, signed by the master key
+///   install    put a key you were given where "code" looks for it
+///   code       answer the challenge a Foundation login page shows
+///   info       show whose key this is and when it expires
+///   passphrase change the passphrase on your key
+/// </summary>
+public static class Program
+{
+    public static int Main(string[] args)
+    {
+        try
+        {
+            if (args.Length == 0 || args[0] is "-h" or "--help" or "help")
+            {
+                Usage();
+                return args.Length == 0 ? 1 : 0;
+            }
+            var rest = args.Skip(1).ToArray();
+            return args[0].ToLowerInvariant() switch
+            {
+                "init" => Commands.Init(new Args(rest)),
+                "issue" => Commands.Issue(new Args(rest)),
+                "install" => Commands.Install(new Args(rest)),
+                "code" => Commands.Code(new Args(rest)),
+                "info" => Commands.Info(new Args(rest)),
+                "passphrase" => Commands.Passphrase(new Args(rest)),
+                "version" or "--version" => Version(),
+                _ => Unknown(args[0])
+            };
+        }
+        catch (ToolException ex)
+        {
+            Console.Error.WriteLine("Error: " + ex.Message);
+            return 1;
+        }
+        catch (CryptographicException)
+        {
+            Console.Error.WriteLine("Error: wrong passphrase, or the key file is damaged.");
+            return 1;
+        }
+    }
+
+    private static int Version()
+    {
+        Console.WriteLine("support-tool " + AppVersion);
+        return 0;
+    }
+
+    public static string AppVersion =>
+        typeof(Program).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0]
+        ?? "0.0.0";
+
+    private static int Unknown(string cmd)
+    {
+        Console.Error.WriteLine($"Unknown command '{cmd}'.");
+        Usage();
+        return 1;
+    }
+
+    private static void Usage()
+    {
+        Console.WriteLine($"""
+            support-tool {AppVersion}: sign-in codes for Foundation's support login
+
+            Technicians:
+              support-tool code <CHALLENGE>          Answer the challenge on the Foundation login page.
+                                                    The code is printed (and copied to the clipboard on Windows).
+              support-tool install <file.fstkey>     Save the key you were given as your default key.
+              support-tool info                      Show whose key this is and when it expires.
+              support-tool passphrase                Change your key's passphrase.
+
+            Whoever manages support access:
+              support-tool init                      Create the company master key (once).
+              support-tool issue --tech "Jim Smith" [--days 90]
+                                                    Make a key for a technician, signed by the master key.
+
+            Options:
+              --key <file>      The technician key to use (default: {Paths.DefaultKey})
+              --master <file>   The master key to use      (default: {Paths.DefaultMaster})
+              --out <file>      Where to write a new key
+              --no-copy         Don't copy the code to the clipboard
+
+            Passphrases are asked for at the prompt. For scripts, set
+            SUPPORT_TOOL_PASSPHRASE (and SUPPORT_TOOL_NEW_PASSPHRASE when a new one is set).
+            """);
+    }
+}
+
+public sealed class ToolException(string message) : Exception(message);
+
+/// <summary>--name value options and bare words, in order.</summary>
+public sealed class Args
+{
+    private readonly Dictionary<string, string?> _options = new(StringComparer.OrdinalIgnoreCase);
+    public List<string> Words { get; } = new();
+
+    public Args(string[] args)
+    {
+        for (var i = 0; i < args.Length; i++)
+        {
+            var a = args[i];
+            if (a.StartsWith("--"))
+            {
+                var name = a[2..];
+                if (name is "no-copy" or "force") { _options[name] = "true"; continue; }
+                if (i + 1 >= args.Length) throw new ToolException($"{a} needs a value.");
+                _options[name] = args[++i];
+            }
+            else Words.Add(a);
+        }
+    }
+
+    public string? Get(string name) => _options.TryGetValue(name, out var v) ? v : null;
+    public bool Has(string name) => _options.ContainsKey(name);
+}
+
+public static class Paths
+{
+    public static string Folder => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".support-tool");
+    public static string DefaultKey => Path.Combine(Folder, "credential.fstkey");
+    public static string DefaultMaster => Path.Combine(Folder, "master.fstmaster");
+}
+
+public static class Commands
+{
+    private const string MasterFormat = "foundation-support-master-v1";
+    private const string KeyFormat = "foundation-support-key-v1";
+    private const int DefaultDays = 90;
+    private const int MaxDays = 366;
+
+    public static int Init(Args a)
+    {
+        var path = a.Get("out") ?? a.Get("master") ?? Paths.DefaultMaster;
+        if (File.Exists(path) && !a.Has("force"))
+            throw new ToolException($"{path} already exists. A new master key locks out every technician key issued so far, " +
+                                    "and Foundation only trusts the master keys built into it. Pass --force if you really mean it.");
+
+        Console.WriteLine("Creating the company master key. Choose a strong passphrase: it is the only thing");
+        Console.WriteLine("protecting the key that can let anyone into every Foundation site.");
+        var pass = Prompt.NewPassphrase("SUPPORT_TOOL_PASSPHRASE");
+
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var publicKey = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
+        var file = new JsonObject
+        {
+            ["format"] = MasterFormat,
+            ["created"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+            ["publicKey"] = publicKey,
+            ["privateKey"] = key.ExportEncryptedPkcs8PrivateKeyPem(pass, Pbe)
+        };
+        Write(path, file);
+
+        Console.WriteLine();
+        Console.WriteLine($"Master key written to {path}");
+        Console.WriteLine("Back this file up somewhere safe (the company password vault) and remember the passphrase.");
+        Console.WriteLine("Without it no new technician keys can be issued.");
+        Console.WriteLine();
+        Console.WriteLine("Public key - this goes into Foundation (Services/SupportKeys.cs, MasterPublicKeys):");
+        Console.WriteLine(publicKey);
+        return 0;
+    }
+
+    public static int Issue(Args a)
+    {
+        var tech = (a.Get("tech") ?? a.Words.FirstOrDefault() ?? "").Trim();
+        if (tech.Length == 0) throw new ToolException("Say who the key is for: --tech \"Jim Smith\".");
+        if (tech.Length > 60 || tech.Any(char.IsControl)) throw new ToolException("The technician's name must be one line of at most 60 characters.");
+
+        var days = DefaultDays;
+        if (a.Get("days") is { } d && (!int.TryParse(d, out days) || days < 1 || days > MaxDays))
+            throw new ToolException($"--days must be a whole number from 1 to {MaxDays}.");
+
+        var masterPath = a.Get("master") ?? Paths.DefaultMaster;
+        var master = Read(masterPath, MasterFormat, "master key");
+        Console.WriteLine($"Master key: {masterPath}");
+        var masterPass = Prompt.Passphrase("Master key passphrase: ", "SUPPORT_TOOL_PASSPHRASE");
+        using var masterKey = ECDsa.Create();
+        masterKey.ImportFromEncryptedPem(Str(master, "privateKey"), masterPass);
+
+        Console.WriteLine($"Now a passphrase for {tech}'s key. Give it to {tech} separately from the file.");
+        var techPass = Prompt.NewPassphrase("SUPPORT_TOOL_NEW_PASSPHRASE");
+
+        using var techKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var keyId = Convert.ToHexString(RandomNumberGenerator.GetBytes(8)).ToLowerInvariant();
+        var issued = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var expires = DateTimeOffset.UtcNow.AddDays(days).ToUnixTimeSeconds();
+        var techPublic = Convert.ToBase64String(techKey.ExportSubjectPublicKeyInfo());
+        var certSig = masterKey.SignData(Wire.CertBytes(keyId, tech, issued, expires, techPublic), HashAlgorithmName.SHA256);
+
+        var file = new JsonObject
+        {
+            ["format"] = KeyFormat,
+            ["keyId"] = keyId,
+            ["tech"] = tech,
+            ["issued"] = issued,
+            ["expires"] = expires,
+            ["publicKey"] = techPublic,
+            ["certSignature"] = Convert.ToBase64String(certSig),
+            ["privateKey"] = techKey.ExportEncryptedPkcs8PrivateKeyPem(techPass, Pbe)
+        };
+        var outPath = a.Get("out") ?? Path.Combine(Environment.CurrentDirectory, Slug(tech) + ".fstkey");
+        if (File.Exists(outPath) && !a.Has("force")) throw new ToolException($"{outPath} already exists. Pass --out or --force.");
+        Write(outPath, file);
+
+        Console.WriteLine();
+        Console.WriteLine($"Key for {tech} (id {keyId}), good until {Local(expires)}.");
+        Console.WriteLine($"Written to {outPath}");
+        Console.WriteLine($"Send {tech} the file, and the passphrase another way (phone, not the same email).");
+        Console.WriteLine($"They run: support-tool install \"{Path.GetFileName(outPath)}\"");
+        return 0;
+    }
+
+    public static int Install(Args a)
+    {
+        var from = a.Words.FirstOrDefault() ?? throw new ToolException("Which file? support-tool install <file.fstkey>");
+        var file = Read(from, KeyFormat, "technician key");
+        var to = a.Get("key") ?? Paths.DefaultKey;
+        if (Path.GetFullPath(from) != Path.GetFullPath(to))
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(to))!);
+            File.Copy(from, to, overwrite: true);
+            Lock(to);
+        }
+        Console.WriteLine($"Installed {Str(file, "tech")}'s key to {to}, good until {Local(Num(file, "expires"))}.");
+        Console.WriteLine($"You can delete {from} now.");
+        return 0;
+    }
+
+    public static int Info(Args a)
+    {
+        var path = a.Get("key") ?? Paths.DefaultKey;
+        var file = Read(path, KeyFormat, "technician key");
+        var expires = Num(file, "expires");
+        Console.WriteLine($"Key file:   {path}");
+        Console.WriteLine($"Technician: {Str(file, "tech")}");
+        Console.WriteLine($"Key id:     {Str(file, "keyId")}");
+        Console.WriteLine($"Issued:     {Local(Num(file, "issued"))}");
+        Console.WriteLine($"Expires:    {Local(expires)}{(expires < DateTimeOffset.UtcNow.ToUnixTimeSeconds() ? "  (EXPIRED)" : "")}");
+        return 0;
+    }
+
+    public static int Passphrase(Args a)
+    {
+        var path = a.Get("key") ?? Paths.DefaultKey;
+        var file = Read(path, KeyFormat, "technician key");
+        var old = Prompt.Passphrase("Current passphrase: ", "SUPPORT_TOOL_PASSPHRASE");
+        using var key = ECDsa.Create();
+        key.ImportFromEncryptedPem(Str(file, "privateKey"), old);
+        var pass = Prompt.NewPassphrase("SUPPORT_TOOL_NEW_PASSPHRASE");
+        file["privateKey"] = key.ExportEncryptedPkcs8PrivateKeyPem(pass, Pbe);
+        Write(path, file);
+        Console.WriteLine("Passphrase changed.");
+        return 0;
+    }
+
+    public static int Code(Args a)
+    {
+        var raw = a.Words.Count > 0 ? string.Join("", a.Words) : Prompt.Line("Challenge shown on the login page: ");
+        var challenge = Wire.NormalizeChallenge(raw);
+        if (challenge.Length != Wire.ChallengeLength)
+            throw new ToolException($"A challenge is {Wire.ChallengeLength} letters and numbers, like K7Q2-9F4M. Got '{raw}'.");
+
+        var path = a.Get("key") ?? Paths.DefaultKey;
+        var file = Read(path, KeyFormat, "technician key");
+        var expires = Num(file, "expires");
+        if (expires < DateTimeOffset.UtcNow.ToUnixTimeSeconds())
+            throw new ToolException($"This key expired {Local(expires)}. Ask for a new one.");
+
+        var pass = Prompt.Passphrase($"Passphrase for {Str(file, "tech")}'s key: ", "SUPPORT_TOOL_PASSPHRASE");
+        using var key = ECDsa.Create();
+        key.ImportFromEncryptedPem(Str(file, "privateKey"), pass);
+
+        var keyId = Str(file, "keyId");
+        var sig = key.SignData(Wire.CodeBytes(challenge, keyId), HashAlgorithmName.SHA256);
+        var code = Wire.EncodeCode(new JsonObject
+        {
+            ["v"] = 1,
+            ["id"] = keyId,
+            ["t"] = Str(file, "tech"),
+            ["i"] = Num(file, "issued"),
+            ["e"] = expires,
+            ["p"] = Str(file, "publicKey"),
+            ["c"] = Str(file, "certSignature"),
+            ["s"] = Convert.ToBase64String(sig)
+        });
+
+        Console.WriteLine();
+        Console.WriteLine(code);
+        Console.WriteLine();
+        if (!a.Has("no-copy") && Clipboard.TryCopy(code))
+            Console.WriteLine("Copied to the clipboard. Paste it into the Response code box on the login page.");
+        else
+            Console.WriteLine("Paste this into the Response code box on the login page.");
+        Console.WriteLine($"It works once, for challenge {Wire.FormatChallenge(challenge)}, within 10 minutes of it appearing.");
+        return 0;
+    }
+
+    // ---- files ----------------------------------------------------------
+
+    // 600k PBKDF2 rounds: a second or so to unlock, slow to brute-force.
+    private static readonly PbeParameters Pbe = new(PbeEncryptionAlgorithm.Aes256Cbc, HashAlgorithmName.SHA256, 600_000);
+
+    private static JsonObject Read(string path, string format, string what)
+    {
+        if (!File.Exists(path))
+            throw new ToolException(what == "master key"
+                ? $"No master key at {path}. Run 'support-tool init' first, or pass --master <file>."
+                : $"No {what} at {path}. Run 'support-tool install <file.fstkey>' with the key you were given, or pass --key <file>.");
+        JsonObject? obj;
+        try { obj = JsonNode.Parse(File.ReadAllText(path)) as JsonObject; }
+        catch (JsonException) { obj = null; }
+        if (obj == null || obj["format"]?.GetValue<string>() != format)
+            throw new ToolException($"{path} is not a {what} file.");
+        return obj;
+    }
+
+    private static void Write(string path, JsonObject obj)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+        File.WriteAllText(path, obj.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        Lock(path);
+    }
+
+    /// <summary>Owner-only on Linux and macOS. Windows profile folders are
+    /// already private to the user.</summary>
+    private static void Lock(string path)
+    {
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+    }
+
+    private static string Str(JsonObject o, string name) =>
+        o[name]?.GetValue<string>() ?? throw new ToolException($"The key file is missing '{name}'.");
+
+    private static long Num(JsonObject o, string name) =>
+        o[name]?.GetValue<long>() ?? throw new ToolException($"The key file is missing '{name}'.");
+
+    private static string Local(long unix) =>
+        DateTimeOffset.FromUnixTimeSeconds(unix).ToLocalTime().ToString("yyyy-MM-dd HH:mm");
+
+    private static string Slug(string s)
+    {
+        var sb = new StringBuilder();
+        foreach (var ch in s.ToLowerInvariant())
+            sb.Append(char.IsLetterOrDigit(ch) ? ch : '-');
+        return string.Join('-', sb.ToString().Split('-', StringSplitOptions.RemoveEmptyEntries));
+    }
+}
+
+/// <summary>
+/// What goes over the wire. Foundation's Services/SupportAccess.cs checks
+/// exactly these bytes, so a change here is a change there.
+/// </summary>
+public static class Wire
+{
+    public const int ChallengeLength = 8;
+    public const string CodePrefix = "FST1-";
+
+    public static byte[] CertBytes(string keyId, string tech, long issued, long expires, string publicKey) =>
+        Encoding.UTF8.GetBytes($"foundation-support-cert-v1\n{keyId}\n{tech}\n{issued}\n{expires}\n{publicKey}");
+
+    public static byte[] CodeBytes(string challenge, string keyId) =>
+        Encoding.UTF8.GetBytes($"foundation-support-code-v1\n{challenge}\n{keyId}");
+
+    /// <summary>Upper case, letters and digits only: "k7q2 9f4m" and
+    /// "K7Q2-9F4M" are the same challenge.</summary>
+    public static string NormalizeChallenge(string s) =>
+        new string(s.Where(char.IsLetterOrDigit).Select(char.ToUpperInvariant).ToArray());
+
+    // Plain '+' rather than + in the base64 fields: a shorter code to paste.
+    private static readonly JsonSerializerOptions Compact =
+        new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
+    public static string FormatChallenge(string c) => c.Length == 8 ? c[..4] + "-" + c[4..] : c;
+
+    public static string EncodeCode(JsonObject o) =>
+        CodePrefix + Convert.ToBase64String(Encoding.UTF8.GetBytes(o.ToJsonString(Compact)))
+            .TrimEnd('=').Replace('+', '-').Replace('/', '_');
+}
+
+public static class Prompt
+{
+    public static string Line(string label)
+    {
+        Console.Write(label);
+        return Console.ReadLine() ?? "";
+    }
+
+    public static string Passphrase(string label, string envName)
+    {
+        var env = envName.Length > 0 ? Environment.GetEnvironmentVariable(envName) : null;
+        if (!string.IsNullOrEmpty(env)) return env;
+        Console.Write(label);
+        if (Console.IsInputRedirected) return Console.ReadLine() ?? "";
+        var sb = new StringBuilder();
+        while (true)
+        {
+            var k = Console.ReadKey(intercept: true);
+            if (k.Key == ConsoleKey.Enter) break;
+            if (k.Key == ConsoleKey.Backspace) { if (sb.Length > 0) sb.Length--; continue; }
+            if (!char.IsControl(k.KeyChar)) sb.Append(k.KeyChar);
+        }
+        Console.WriteLine();
+        return sb.ToString();
+    }
+
+    public static string NewPassphrase(string envName)
+    {
+        var env = Environment.GetEnvironmentVariable(envName);
+        if (!string.IsNullOrEmpty(env))
+        {
+            if (env.Length < 12) throw new ToolException($"{envName} must be at least 12 characters.");
+            return env;
+        }
+        while (true)
+        {
+            var a = Passphrase("New passphrase (12+ characters): ", "");
+            if (a.Length < 12) { Console.WriteLine("Too short - at least 12 characters."); continue; }
+            var b = Passphrase("Type it again: ", "");
+            if (a == b) return a;
+            Console.WriteLine("Those don't match. Try again.");
+        }
+    }
+}
+
+public static class Clipboard
+{
+    public static bool TryCopy(string text)
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        try
+        {
+            using var p = Process.Start(new ProcessStartInfo("clip.exe")
+            {
+                RedirectStandardInput = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            });
+            if (p == null) return false;
+            p.StandardInput.Write(text);
+            p.StandardInput.Close();
+            p.WaitForExit(5000);
+            return p.ExitCode == 0;
+        }
+        catch { return false; }
+    }
+}
