@@ -8,7 +8,7 @@
     <AssemblyName>support-tool</AssemblyName>
     <RootNamespace>SupportTool</RootNamespace>
     <!-- Fallback for local builds; the release workflow passes -p:Version from the tag. -->
-    <Version>1.1.0</Version>
+    <Version>1.2.0</Version>
     <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
 

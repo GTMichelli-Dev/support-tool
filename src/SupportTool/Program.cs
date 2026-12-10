@@ -8,13 +8,14 @@ using System.Text.Json.Nodes;
 namespace SupportTool;
 
 /// <summary>
-/// Makes the one-time codes a technician uses to sign in to Foundation as
+/// Makes the one-time codes a technician uses to sign in as support to any
+/// company application that uses the SupportSignIn library, as
 /// "support". See README.md for the whole picture.
 ///
 ///   init       create the company master key (once, by whoever runs support)
 ///   issue      give a technician their own key, signed by the master key
 ///   install    put a key you were given where "code" looks for it
-///   code       answer the challenge a Foundation login page shows
+///   code       answer the challenge an application's login page shows
 ///   info       show whose key this is and when it expires
 ///   passphrase change the passphrase on your key
 ///   remove     delete the installed key from this computer
@@ -80,12 +81,12 @@ public static class Program
     private static void Usage()
     {
         Console.WriteLine($"""
-            support-tool {AppVersion}: sign-in codes for Foundation's support login
+            support-tool {AppVersion}: support sign-in codes for company applications
 
             Run support-tool with nothing after it (or double-click it) for a menu.
 
             Technicians:
-              support-tool code <CHALLENGE>          Answer the challenge on the Foundation login page.
+              support-tool code <CHALLENGE>          Answer the challenge on an application's login page.
                                                     The code is printed (and copied to the clipboard on Windows).
               support-tool install <file.fstkey>     Save the key you were given as your default key.
               support-tool info                      Show whose key this is and when it expires.
@@ -122,7 +123,7 @@ public static class Menu
         while (true)
         {
             Console.Clear();
-            Console.WriteLine($"Foundation support-tool {Program.AppVersion}");
+            Console.WriteLine($"Support Tool {Program.AppVersion}");
             Console.WriteLine(Commands.KeySummary());
             Console.WriteLine();
             Console.WriteLine("  1  Make a sign-in code");
@@ -248,10 +249,10 @@ public static class Commands
         var path = a.Get("out") ?? a.Get("master") ?? Paths.DefaultMaster;
         if (File.Exists(path) && !a.Has("force"))
             throw new ToolException($"{path} already exists. A new master key locks out every technician key issued so far, " +
-                                    "and Foundation only trusts the master keys built into it. Pass --force if you really mean it.");
+                                    "and applications only trust the master keys built into them. Pass --force if you really mean it.");
 
         Console.WriteLine("Creating the company master key. Choose a strong passphrase: it is the only thing");
-        Console.WriteLine("protecting the key that can let anyone into every Foundation site.");
+        Console.WriteLine("protecting the key that can let anyone into every company application.");
         var pass = Prompt.NewPassphrase("SUPPORT_TOOL_PASSPHRASE");
 
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
@@ -270,7 +271,7 @@ public static class Commands
         Console.WriteLine("Back this file up somewhere safe (the company password vault) and remember the passphrase.");
         Console.WriteLine("Without it no new technician keys can be issued.");
         Console.WriteLine();
-        Console.WriteLine("Public key - this goes into Foundation (Services/SupportKeys.cs, MasterPublicKeys):");
+        Console.WriteLine("Public key - this goes into SupportSignIn (src/SupportSignIn/CompanyKeys.cs, MasterPublicKeys):");
         Console.WriteLine(publicKey);
         return 0;
     }
@@ -502,7 +503,7 @@ public static class Commands
 }
 
 /// <summary>
-/// What goes over the wire. Foundation's Services/SupportAccess.cs checks
+/// What goes over the wire. SupportSignIn's SupportVerifier checks
 /// exactly these bytes, so a change here is a change there.
 /// </summary>
 public static class Wire

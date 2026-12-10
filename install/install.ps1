@@ -82,7 +82,7 @@ foreach ($lnk in $shortcuts) {
     $sc.TargetPath = $exe
     $sc.WorkingDirectory = [Environment]::GetFolderPath('Desktop')
     $sc.IconLocation = "$exe,0"
-    $sc.Description = 'Foundation support sign-in codes and keys'
+    $sc.Description = 'Support sign-in codes and keys'
     $sc.Save()
 }
 Write-Host "Added the 'Support Tool' shortcut to your desktop and Start menu."

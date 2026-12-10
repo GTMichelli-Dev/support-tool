@@ -1,15 +1,17 @@
 # support-tool
 
-Sign-in codes for Foundation's **support** login.
+Support sign-in codes for company applications: Foundation, and any other
+application that adds the [SupportSignIn](#for-an-application) library.
 
 The support login has no password. A technician signs in with a one-time
 code made from **their own key**, and every key is issued (signed) by one
-company **master key**. Foundation holds only the public half of the master
-key, so nothing on a customer's server, and nothing in this repository, is
-enough to get in.
+company **master key**. Applications hold only the public half of the
+master key, so nothing on a customer's server, and nothing in this
+repository, is enough to get in.
 
-- **Each technician has their own key.** Foundation's audit trail records
-  who signed in, for example `Support (Jim Smith)`.
+- **One key per technician, for every application.** All applications trust
+  the same master key, and their audit trails record who signed in, for
+  example `Support (Jim Smith)`.
 - **Keys expire on their own** (90 days by default). Someone who leaves loses
   access when their key runs out; to cut it off sooner, see
   [Revoking a key](#revoking-a-key).
@@ -22,7 +24,7 @@ enough to get in.
 ### 1. Download
 
 Get the build for your computer from
-[Releases](https://github.com/GTMichelli-Dev/foundation-support-tool/releases/latest):
+[Releases](https://github.com/GTMichelli-Dev/support-tool/releases/latest):
 
 | Computer | File |
 |---|---|
@@ -83,9 +85,9 @@ support-tool passphrase
 
 To take your key off a computer: menu choice 5, or `support-tool remove`.
 
-### 3. Sign in to a site
+### 3. Sign in to an application
 
-1. On the site's login page click **Support technician sign-in** (or type
+1. On the application's login page click **Support technician sign-in** (or type
    `support` as the username). The page shows a challenge like `K7Q2-9F4M`.
 2. On your computer run:
 
@@ -117,12 +119,12 @@ Choose a strong passphrase. This writes
 
 - **Back up `master.fstmaster` and its passphrase** in the company password
   vault. Without it no new technician keys can be issued, and replacing it
-  means a new Foundation release.
+  means a new release of every application.
 - **Never commit it, email it or copy it to a customer's server.** Anyone who
-  has it and its passphrase can get into every Foundation site.
-- The public key goes into Foundation, in
-  `web/Foundation.Web/Services/SupportKeys.cs` (`MasterPublicKeys`). It is
-  safe to share.
+  has it and its passphrase can get into every company application.
+- The public key goes in `src/SupportSignIn/CompanyKeys.cs`
+  (`MasterPublicKeys`), which every application builds in. It is safe to
+  share.
 
 ### Give a technician a key
 
@@ -143,14 +145,14 @@ doesn't cancel the old one; it simply runs out.
 A key stops working when it expires. To stop it sooner (a lost laptop,
 someone who left on bad terms), add its key id (`support-tool info` on their
 key, or the audit trail of any site they signed in to) to `RevokedKeyIds` in
-Foundation's `SupportKeys.cs` and ship a Foundation release. Sites refuse it
-once they are updated. Short expiry periods are what make this rarely
-needed.
+`src/SupportSignIn/CompanyKeys.cs`, push it, then rebuild and release each
+application with it. Each refuses the key once it is updated. Short expiry
+periods are what make this rarely needed.
 
 ### Replacing the master key
 
 Run `support-tool init --force --out new.fstmaster`, add the new public key
-to `MasterPublicKeys` **alongside** the old one, release Foundation, issue
+to `MasterPublicKeys` **alongside** the old one, release every application, issue
 everyone new keys from the new master, then remove the old public key in a
 later release.
 
@@ -165,14 +167,53 @@ later release.
 - `code` signs `foundation-support-code-v1 \n CHALLENGE \n keyId` with the
   technician's key, and packs that signature with the certificate into the
   `FST1-` code (base64url JSON).
-- Foundation (`Services/SupportAccess.cs`) checks that the certificate was
-  signed by a master public key it trusts, that it hasn't expired or been
-  revoked, and that the technician's key signed this challenge. The
-  challenge is used up on the first try, right or wrong. Every attempt
-  goes in the site's audit trail.
+- The application (`SupportVerifier` in SupportSignIn) checks that the
+  certificate was signed by a master public key it trusts, that it hasn't
+  expired or been revoked, and that the technician's key signed this
+  challenge. The challenge is used up on the first try, right or wrong.
 
-The byte layouts are in `Wire` in `src/SupportTool/Program.cs` and must
-match `SupportAccess.cs` in Foundation.
+The byte layouts are in `Wire` in `src/SupportTool/Program.cs` and in
+`SupportVerifier`; `tests/SupportSignIn.Tests` makes codes with the tool and
+checks them with the library, so the two can't drift apart unnoticed. The
+`foundation-support-…-v1` labels inside them are part of the format, kept so
+keys already issued go on working.
+
+## For an application
+
+`src/SupportSignIn` is a small .NET 8 library with no dependencies. It has
+the company master public key and revoked-key list built in
+(`CompanyKeys.cs`), so an application only shows a challenge and checks the
+answer.
+
+Add it as a git submodule and reference the project:
+
+```powershell
+git submodule add https://github.com/GTMichelli-Dev/support-tool.git external/support-tool
+dotnet add reference external/support-tool/src/SupportSignIn/SupportSignIn.csproj
+```
+
+Keep one verifier for the life of the application; it remembers the
+challenges it handed out:
+
+```csharp
+builder.Services.AddSingleton(new SupportVerifier("My App"));
+
+// Support sign-in page:
+var challenge = verifier.NewChallenge();        // "K7Q2-9F4M", or null if flooded
+
+// Form post:
+var tech = verifier.Verify(challenge, responseCode, out var error);
+if (tech == null) { /* show error, and a new challenge */ }
+else { /* sign in as support; record tech.Name and tech.KeyId in the audit trail */ }
+```
+
+The application decides the rest: which account is "support", how long the
+session lasts (Foundation: until the browser closes, 12 hours at most), and
+writing every attempt, accepted or refused, to its audit trail. Link
+technicians to `CompanyKeys.ToolUrl` for the tool.
+
+After a key is revoked, update the submodule
+(`git submodule update --remote external/support-tool`) and release.
 
 ## Scripting
 
@@ -184,6 +225,7 @@ Use this only for automated tests with throwaway keys.
 
 ```powershell
 dotnet run --project src/SupportTool -- help
+dotnet test tests/SupportSignIn.Tests
 ```
 
 Tagging `vX.Y.Z` builds Windows, Mac and Linux releases (see
