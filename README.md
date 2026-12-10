@@ -30,10 +30,41 @@ Get the build for your computer from
 | Mac (Apple silicon) | `support-tool-osx-arm64.tar.gz` |
 | Linux | `support-tool-linux-x64.tar.gz` |
 
-Unzip it somewhere on your PATH, or anywhere you like and run it from there.
-It is a single file and needs nothing else installed.
+**Windows:** unzip it, put your key file (`jim-smith.fstkey`) in the same
+folder, and double-click **Install.cmd**. No administrator rights needed. It:
+
+- copies `support-tool.exe` to `%LOCALAPPDATA%\Programs\SupportTool` and adds
+  that folder to your PATH, so `support-tool` works in any **new** PowerShell
+  or Command Prompt window;
+- adds a **Support Tool** shortcut to the desktop and Start menu;
+- installs the `.fstkey` file it finds beside it, then deletes that copy.
+
+To remove it, double-click **Uninstall.cmd** (your key is kept; remove it
+first from the menu if you want it gone).
+
+**Mac and Linux:** unzip it somewhere on your PATH. It is a single file and
+needs nothing else installed.
+
+### The menu
+
+Double-click **Support Tool**, or run `support-tool` with nothing after it:
+
+```
+  1  Make a sign-in code
+  2  Install a key file
+  3  Show my key
+  4  Change my passphrase
+  5  Remove my key from this PC
+  6  Create a key for a technician    (only where the master key is)
+  Q  Quit
+```
+
+Every choice does the same as the command below it in this README.
 
 ### 2. Install your key
+
+Install.cmd does this for you when the key file is beside it; otherwise use
+menu choice 2, or:
 
 You get two things from whoever manages support access, by two different
 routes: a key file (`jim-smith.fstkey`) and its passphrase.
@@ -49,6 +80,8 @@ You can choose your own passphrase at any time:
 ```powershell
 support-tool passphrase
 ```
+
+To take your key off a computer: menu choice 5, or `support-tool remove`.
 
 ### 3. Sign in to a site
 

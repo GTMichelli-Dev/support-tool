@@ -17,6 +17,7 @@ namespace SupportTool;
 ///   code       answer the challenge a Foundation login page shows
 ///   info       show whose key this is and when it expires
 ///   passphrase change the passphrase on your key
+///   remove     delete the installed key from this computer
 /// </summary>
 public static class Program
 {
@@ -24,6 +25,10 @@ public static class Program
     {
         try
         {
+            // Double-clicked, or run with nothing after it: the menu. Piped
+            // or scripted with no command: the usage text, as before.
+            if (args.Length == 0 && !Console.IsInputRedirected)
+                return Menu.Run();
             if (args.Length == 0 || args[0] is "-h" or "--help" or "help")
             {
                 Usage();
@@ -38,6 +43,7 @@ public static class Program
                 "code" => Commands.Code(new Args(rest)),
                 "info" => Commands.Info(new Args(rest)),
                 "passphrase" => Commands.Passphrase(new Args(rest)),
+                "remove" => Commands.Remove(new Args(rest)),
                 "version" or "--version" => Version(),
                 _ => Unknown(args[0])
             };
@@ -76,12 +82,15 @@ public static class Program
         Console.WriteLine($"""
             support-tool {AppVersion}: sign-in codes for Foundation's support login
 
+            Run support-tool with nothing after it (or double-click it) for a menu.
+
             Technicians:
               support-tool code <CHALLENGE>          Answer the challenge on the Foundation login page.
                                                     The code is printed (and copied to the clipboard on Windows).
               support-tool install <file.fstkey>     Save the key you were given as your default key.
               support-tool info                      Show whose key this is and when it expires.
               support-tool passphrase                Change your key's passphrase.
+              support-tool remove [--yes]            Delete your key from this computer.
 
             Whoever manages support access:
               support-tool init                      Create the company master key (once).
@@ -102,6 +111,97 @@ public static class Program
 
 public sealed class ToolException(string message) : Exception(message);
 
+/// <summary>
+/// The numbered menu shown when support-tool is double-clicked or run with
+/// no command. Each choice runs the same command the command line does.
+/// </summary>
+public static class Menu
+{
+    public static int Run()
+    {
+        while (true)
+        {
+            Console.Clear();
+            Console.WriteLine($"Foundation support-tool {Program.AppVersion}");
+            Console.WriteLine(Commands.KeySummary());
+            Console.WriteLine();
+            Console.WriteLine("  1  Make a sign-in code");
+            Console.WriteLine("  2  Install a key file");
+            Console.WriteLine("  3  Show my key");
+            Console.WriteLine("  4  Change my passphrase");
+            Console.WriteLine("  5  Remove my key from this PC");
+            var canIssue = File.Exists(Paths.DefaultMaster);
+            if (canIssue) Console.WriteLine("  6  Create a key for a technician");
+            Console.WriteLine("  Q  Quit");
+            Console.WriteLine();
+            var choice = Prompt.Line("Choose: ").Trim().ToUpperInvariant();
+
+            Func<int>? action = choice switch
+            {
+                "1" => () => Commands.Code(new Args([])),
+                "2" => InstallKey,
+                "3" => () => Commands.Info(new Args([])),
+                "4" => () => Commands.Passphrase(new Args([])),
+                "5" => () => Commands.Remove(new Args([])),
+                "6" when canIssue => IssueKey,
+                "Q" or "" => null,
+                _ => () => { Console.WriteLine($"'{choice}' isn't one of the choices."); return 1; }
+            };
+            if (action == null) return 0;
+
+            Console.WriteLine();
+            try { action(); }
+            catch (ToolException ex) { Console.WriteLine("Error: " + ex.Message); }
+            catch (CryptographicException) { Console.WriteLine("Error: wrong passphrase, or the key file is damaged."); }
+            Console.WriteLine();
+            Prompt.Line("Press Enter to go back to the menu.");
+        }
+    }
+
+    private static int InstallKey()
+    {
+        var found = new[]
+            {
+                Environment.CurrentDirectory,
+                Environment.GetFolderPath(Environment.SpecialFolder.Desktop),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads")
+            }
+            .Where(Directory.Exists)
+            .SelectMany(d => Directory.GetFiles(d, "*.fstkey"))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        string? path = null;
+        if (found.Count > 0)
+        {
+            Console.WriteLine("Key files found:");
+            for (var i = 0; i < found.Count; i++) Console.WriteLine($"  {i + 1}  {found[i]}");
+            Console.WriteLine();
+            var pick = Prompt.Line("Number of your key, or drag the file into this window and press Enter: ").Trim();
+            if (int.TryParse(pick, out var n) && n >= 1 && n <= found.Count) path = found[n - 1];
+            else if (pick.Length > 0) path = pick;
+        }
+        else
+        {
+            path = Prompt.Line("Drag your .fstkey file into this window and press Enter (or type its path): ").Trim();
+        }
+        path = path?.Trim().Trim('"');
+        if (string.IsNullOrEmpty(path)) throw new ToolException("No key file given.");
+        return Commands.Install(new Args([path]));
+    }
+
+    private static int IssueKey()
+    {
+        var tech = Prompt.Line("Technician's full name: ").Trim();
+        var days = Prompt.Line("Days the key lasts [90]: ").Trim();
+        var desktop = Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
+        var args = new List<string> { "--tech", tech };
+        if (days.Length > 0) args.AddRange(["--days", days]);
+        if (Directory.Exists(desktop)) args.AddRange(["--out", Path.Combine(desktop, Commands.Slug(tech) + ".fstkey")]);
+        return Commands.Issue(new Args([.. args]));
+    }
+}
+
 /// <summary>--name value options and bare words, in order.</summary>
 public sealed class Args
 {
@@ -116,7 +216,7 @@ public sealed class Args
             if (a.StartsWith("--"))
             {
                 var name = a[2..];
-                if (name is "no-copy" or "force") { _options[name] = "true"; continue; }
+                if (name is "no-copy" or "force" or "yes") { _options[name] = "true"; continue; }
                 if (i + 1 >= args.Length) throw new ToolException($"{a} needs a value.");
                 _options[name] = args[++i];
             }
@@ -241,6 +341,45 @@ public static class Commands
         return 0;
     }
 
+    /// <summary>One line for the menu: whose key is installed and until when.</summary>
+    public static string KeySummary()
+    {
+        try
+        {
+            if (!File.Exists(Paths.DefaultKey)) return "No key installed yet: choose 2 to install the key you were given.";
+            var file = Read(Paths.DefaultKey, KeyFormat, "technician key");
+            var expires = Num(file, "expires");
+            return expires < DateTimeOffset.UtcNow.ToUnixTimeSeconds()
+                ? $"Key: {Str(file, "tech")}, EXPIRED {Local(expires)}. Ask for a new one."
+                : $"Key: {Str(file, "tech")}, good until {Local(expires)}.";
+        }
+        catch (Exception ex) when (ex is ToolException or IOException or InvalidOperationException)
+        {
+            return "The installed key can't be read: " + ex.Message;
+        }
+    }
+
+    public static int Remove(Args a)
+    {
+        var path = a.Get("key") ?? Paths.DefaultKey;
+        if (!File.Exists(path)) throw new ToolException($"No key installed at {path}.");
+        var who = "this";
+        try { who = Str(Read(path, KeyFormat, "technician key"), "tech") + "'s"; } catch (Exception) { }
+        if (!a.Has("yes"))
+        {
+            Console.WriteLine($"This deletes {who} key from this computer ({path}).");
+            Console.WriteLine("Codes can't be made on this PC afterwards until a key is installed again.");
+            if (!Prompt.Line("Type YES to delete it: ").Trim().Equals("YES", StringComparison.OrdinalIgnoreCase))
+            {
+                Console.WriteLine("Nothing deleted.");
+                return 1;
+            }
+        }
+        File.Delete(path);
+        Console.WriteLine($"Deleted {who} key.");
+        return 0;
+    }
+
     public static int Info(Args a)
     {
         var path = a.Get("key") ?? Paths.DefaultKey;
@@ -353,7 +492,7 @@ public static class Commands
     private static string Local(long unix) =>
         DateTimeOffset.FromUnixTimeSeconds(unix).ToLocalTime().ToString("yyyy-MM-dd HH:mm");
 
-    private static string Slug(string s)
+    public static string Slug(string s)
     {
         var sb = new StringBuilder();
         foreach (var ch in s.ToLowerInvariant())

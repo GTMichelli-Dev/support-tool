@@ -32,7 +32,8 @@ jobs:
               -p:DebugType=none -p:Version="$V" -o "out/$RID"
             cp README.md "out/$RID/"
             if [ "$RID" = "win-x64" ]; then
-              (cd "out/$RID" && zip -q "../../dist/support-tool-$RID.zip" support-tool.exe README.md)
+              cp install/install.ps1 install/Install.cmd install/Uninstall.cmd "out/$RID/"
+              (cd "out/$RID" && zip -q "../../dist/support-tool-$RID.zip" support-tool.exe README.md install.ps1 Install.cmd Uninstall.cmd)
             else
               chmod +x "out/$RID/support-tool"
               tar -czf "dist/support-tool-$RID.tar.gz" -C "out/$RID" support-tool README.md
@@ -45,4 +46,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --notes \
-            "Download the file for your computer, unzip it, and see the README for installing your key and signing in."
+            "Windows: unzip support-tool-win-x64.zip (put your .fstkey file in the same folder) and double-click Install.cmd. Mac and Linux: see the README."
