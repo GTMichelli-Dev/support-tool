@@ -1,0 +1,11 @@
+# support-tool revoked keys v1
+#
+# Technician keys listed here are refused by every application that uses
+# SupportSignIn and can reach GitHub, within about 10 minutes of the change
+# reaching the main branch. No deploy needed. Sites that can't reach GitHub
+# keep the last copy they fetched.
+#
+# One key id per line (support-tool info, or "Key ..." in a site's audit
+# trail), then a note. Keep the first line exactly as it is.
+#
+# key id           note

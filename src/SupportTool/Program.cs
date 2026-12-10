@@ -95,7 +95,7 @@ public static class Program
 
             Whoever manages support access:
               support-tool init                      Create the company master key (once).
-              support-tool issue --tech "Jim Smith" [--days 90]
+              support-tool issue --tech "Jim Smith" [--days 30]
                                                     Make a key for a technician, signed by the master key.
 
             Options:
@@ -194,10 +194,8 @@ public static class Menu
     private static int IssueKey()
     {
         var tech = Prompt.Line("Technician's full name: ").Trim();
-        var days = Prompt.Line("Days the key lasts [90]: ").Trim();
         var desktop = Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
         var args = new List<string> { "--tech", tech };
-        if (days.Length > 0) args.AddRange(["--days", days]);
         if (Directory.Exists(desktop)) args.AddRange(["--out", Path.Combine(desktop, Commands.Slug(tech) + ".fstkey")]);
         return Commands.Issue(new Args([.. args]));
     }
@@ -241,7 +239,7 @@ public static class Commands
 {
     private const string MasterFormat = "foundation-support-master-v1";
     private const string KeyFormat = "foundation-support-key-v1";
-    private const int DefaultDays = 90;
+    public const int DefaultDays = 30;
     private const int MaxDays = 366;
 
     public static int Init(Args a)
@@ -282,9 +280,13 @@ public static class Commands
         if (tech.Length == 0) throw new ToolException("Say who the key is for: --tech \"Jim Smith\".");
         if (tech.Length > 60 || tech.Any(char.IsControl)) throw new ToolException("The technician's name must be one line of at most 60 characters.");
 
-        var days = DefaultDays;
-        if (a.Get("days") is { } d && (!int.TryParse(d, out days) || days < 1 || days > MaxDays))
-            throw new ToolException($"--days must be a whole number from 1 to {MaxDays}.");
+        int days;
+        if (a.Get("days") is { } d)
+        {
+            if (!int.TryParse(d, out days) || days < 1 || days > MaxDays)
+                throw new ToolException($"--days must be a whole number from 1 to {MaxDays}.");
+        }
+        else days = AskDays();
 
         var masterPath = a.Get("master") ?? Paths.DefaultMaster;
         var master = Read(masterPath, MasterFormat, "master key");
@@ -324,6 +326,21 @@ public static class Commands
         Console.WriteLine($"Send {tech} the file, and the passphrase another way (phone, not the same email).");
         Console.WriteLine($"They run: support-tool install \"{Path.GetFileName(outPath)}\"");
         return 0;
+    }
+
+    /// <summary>The key's lifetime when --days isn't given: asked at the
+    /// prompt (Enter for the default), or the default when scripted.</summary>
+    private static int AskDays()
+    {
+        if (Console.IsInputRedirected || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("SUPPORT_TOOL_PASSPHRASE")))
+            return DefaultDays;
+        while (true)
+        {
+            var answer = Prompt.Line($"Days the key lasts, 1 to {MaxDays} [{DefaultDays}]: ").Trim();
+            if (answer.Length == 0) return DefaultDays;
+            if (int.TryParse(answer, out var n) && n >= 1 && n <= MaxDays) return n;
+            Console.WriteLine($"Type a whole number from 1 to {MaxDays}, or press Enter for {DefaultDays}.");
+        }
     }
 
     public static int Install(Args a)

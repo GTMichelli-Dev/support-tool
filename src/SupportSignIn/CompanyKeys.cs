@@ -28,8 +28,17 @@ public static class CompanyKeys
         "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEFgNk3eT/fo48x/Djf9q4xI4PSJzySfET7GlkgKiM4bdUEqkf42x2b+Afs41BZPJ+YwstvrY68sAB5PMaeNZTkQ==",
     };
 
-    /// <summary>Technician key ids refused before they expire: a lost laptop,
-    /// someone who left. "support-tool info" shows a key's id.</summary>
+    /// <summary>
+    /// The online revoked-key list (revoked-keys.txt in the support-tool repo).
+    /// Adding a key id there cuts it off at every site that can reach GitHub
+    /// within minutes, with no deploy. See <see cref="RevocationList"/>.
+    /// </summary>
+    public static readonly Uri RevocationListUrl =
+        new("https://raw.githubusercontent.com/GTMichelli-Dev/support-tool/main/revoked-keys.txt");
+
+    /// <summary>Technician key ids refused before they expire, built into every
+    /// application: they hold even where the online list can't be reached.
+    /// "support-tool info" shows a key's id.</summary>
     public static readonly IReadOnlyCollection<string> RevokedKeyIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
     };

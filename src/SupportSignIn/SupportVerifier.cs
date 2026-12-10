@@ -8,6 +8,35 @@ namespace SupportSignIn;
 /// <summary>A technician whose code was accepted.</summary>
 public sealed record Technician(string Name, string KeyId, DateTime ExpiresUtc);
 
+/// <summary>How an application sets up its <see cref="SupportVerifier"/>.</summary>
+public sealed class SupportVerifierOptions
+{
+    /// <summary>The application's name, used in messages.</summary>
+    public required string AppName { get; init; }
+
+    public IEnumerable<string> MasterPublicKeys { get; init; } = CompanyKeys.MasterPublicKeys;
+
+    /// <summary>Revoked key ids built in; they apply with or without the online list.</summary>
+    public IEnumerable<string> RevokedKeyIds { get; init; } = CompanyKeys.RevokedKeyIds;
+
+    /// <summary>The online revoked-key list, or null for none.</summary>
+    public Uri? RevocationListUrl { get; init; } = CompanyKeys.RevocationListUrl;
+
+    /// <summary>How often the online list is fetched, starting at once. Null:
+    /// never on its own (tests call RefreshAsync).</summary>
+    public TimeSpan? RevocationRefresh { get; init; } = TimeSpan.FromMinutes(10);
+
+    /// <summary>Where the last fetched list is kept, so it holds across a
+    /// restart while offline. Null: memory only.</summary>
+    public string? RevocationCachePath { get; init; }
+
+    /// <summary>Receives a line when the online list can't be fetched or saved.</summary>
+    public Action<string>? Log { get; init; }
+
+    /// <summary>For tests: the client the online list is fetched with.</summary>
+    public HttpClient? Http { get; init; }
+}
+
 /// <summary>
 /// Signing in as support with a challenge and a signed response, in place of
 /// a password.
@@ -27,7 +56,7 @@ public sealed record Technician(string Name, string KeyId, DateTime ExpiresUtc);
 /// "foundation-support-" labels are part of the format, not a product name:
 /// changing them would invalidate every key already issued.
 /// </summary>
-public sealed class SupportVerifier
+public sealed class SupportVerifier : IDisposable
 {
     public static readonly TimeSpan ChallengeLifetime = TimeSpan.FromMinutes(10);
     public const int ChallengeLength = 8;
@@ -40,18 +69,36 @@ public sealed class SupportVerifier
     private readonly HashSet<string> _revoked;
     private readonly string _appName;
 
-    /// <summary>A verifier that trusts the company keys in <see cref="CompanyKeys"/>.</summary>
-    /// <param name="appName">The application's name, used in messages.</param>
-    public SupportVerifier(string appName)
-        : this(appName, CompanyKeys.MasterPublicKeys, CompanyKeys.RevokedKeyIds) { }
+    /// <summary>The online revoked-key list, or null when there is none.</summary>
+    public RevocationList? OnlineRevocations { get; }
 
-    /// <summary>A verifier with its own keys, for tests or a separate master key.</summary>
+    /// <summary>A verifier that trusts the company keys in <see cref="CompanyKeys"/>
+    /// and follows the online revoked-key list (kept in memory only).</summary>
+    /// <param name="appName">The application's name, used in messages.</param>
+    public SupportVerifier(string appName) : this(new SupportVerifierOptions { AppName = appName }) { }
+
+    /// <summary>A verifier with its own keys and no online list, for tests or a
+    /// separate master key.</summary>
     public SupportVerifier(string appName, IEnumerable<string> masterPublicKeys, IEnumerable<string>? revokedKeyIds = null)
+        : this(new SupportVerifierOptions
+        {
+            AppName = appName,
+            MasterPublicKeys = masterPublicKeys,
+            RevokedKeyIds = revokedKeyIds ?? [],
+            RevocationListUrl = null
+        }) { }
+
+    public SupportVerifier(SupportVerifierOptions options)
     {
-        _appName = string.IsNullOrWhiteSpace(appName) ? "this application" : appName;
-        _masterKeys = masterPublicKeys.Where(k => !string.IsNullOrWhiteSpace(k)).ToArray();
-        _revoked = new HashSet<string>(revokedKeyIds ?? [], StringComparer.OrdinalIgnoreCase);
+        _appName = string.IsNullOrWhiteSpace(options.AppName) ? "this application" : options.AppName;
+        _masterKeys = options.MasterPublicKeys.Where(k => !string.IsNullOrWhiteSpace(k)).ToArray();
+        _revoked = new HashSet<string>(options.RevokedKeyIds, StringComparer.OrdinalIgnoreCase);
+        if (options.RevocationListUrl != null)
+            OnlineRevocations = new RevocationList(options.RevocationListUrl, options.RevocationRefresh,
+                options.RevocationCachePath, options.Http, options.Log);
     }
+
+    public void Dispose() => OnlineRevocations?.Dispose();
 
     /// <summary>False when no master key is set, so no code can ever pass.</summary>
     public bool Configured => _masterKeys.Length > 0;
@@ -134,7 +181,7 @@ public sealed class SupportVerifier
                 error = $"{p.t}'s support key expired {expiresUtc:yyyy-MM-dd}. They need a new one.";
                 return null;
             }
-            if (_revoked.Contains(p.id))
+            if (_revoked.Contains(p.id) || OnlineRevocations?.Contains(p.id) == true)
             {
                 error = $"{p.t}'s support key has been revoked.";
                 return null;

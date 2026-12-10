@@ -12,7 +12,7 @@ repository, is enough to get in.
 - **One key per technician, for every application.** All applications trust
   the same master key, and their audit trails record who signed in, for
   example `Support (Jim Smith)`.
-- **Keys expire on their own** (90 days by default). Someone who leaves loses
+- **Keys expire on their own** (30 days by default). Someone who leaves loses
   access when their key runs out; to cut it off sooner, see
   [Revoking a key](#revoking-a-key).
 - **A code works once**, for the challenge it answers, within 10 minutes.
@@ -129,10 +129,11 @@ Choose a strong passphrase. This writes
 ### Give a technician a key
 
 ```powershell
-support-tool issue --tech "Jim Smith" --days 90
+support-tool issue --tech "Jim Smith"
 ```
 
-You are asked for the master passphrase, then a passphrase for Jim's key.
+You are asked how many days the key lasts (Enter for 30), the master
+passphrase, then a passphrase for Jim's key. `--days 60` skips the question.
 This writes `jim-smith.fstkey` in the current folder. Send Jim the file, and
 the passphrase **another way** (a phone call, not the same email). He can
 change the passphrase himself once it is installed.
@@ -143,11 +144,29 @@ doesn't cancel the old one; it simply runs out.
 ### Revoking a key
 
 A key stops working when it expires. To stop it sooner (a lost laptop,
-someone who left on bad terms), add its key id (`support-tool info` on their
-key, or the audit trail of any site they signed in to) to `RevokedKeyIds` in
-`src/SupportSignIn/CompanyKeys.cs`, push it, then rebuild and release each
-application with it. Each refuses the key once it is updated. Short expiry
-periods are what make this rarely needed.
+someone who left), find its key id: `support-tool info` on their key, or
+`Key …` on their sign-ins in any site's audit trail. Then:
+
+1. **Online list (minutes, no deploy).** Add a line to
+   [`revoked-keys.txt`](revoked-keys.txt) on the main branch, for example by
+   editing it on GitHub:
+
+   ```
+   0c7a580ff91c49c5   Jim Smith, left 2026-12-10
+   ```
+
+   Every application that can reach GitHub fetches the list when it starts
+   and every 10 minutes, and refuses the key from then on. A site saves the
+   last list it fetched, so the key stays refused after a restart even
+   without internet. A site that has *never* fetched the list (no internet
+   since it was installed) doesn't know about it: for those, step 2.
+2. **Built-in list (at the next deploy).** Also add the id to `RevokedKeyIds`
+   in `src/SupportSignIn/CompanyKeys.cs` and release. Applications built with
+   it refuse the key whether or not they are online.
+
+Removing a line from `revoked-keys.txt` lets the key in again, so only
+people you trust with support access should be able to push to this
+repository.
 
 ### Replacing the master key
 
@@ -206,6 +225,21 @@ var tech = verifier.Verify(challenge, responseCode, out var error);
 if (tech == null) { /* show error, and a new challenge */ }
 else { /* sign in as support; record tech.Name and tech.KeyId in the audit trail */ }
 ```
+
+`new SupportVerifier("My App")` also follows the online revoked-key list.
+To keep the last copy across restarts, give it somewhere to save it:
+
+```csharp
+new SupportVerifier(new SupportVerifierOptions
+{
+    AppName = "My App",
+    RevocationCachePath = Path.Combine(dataFolder, "support-revoked-keys.txt"),
+    Log = Console.WriteLine
+});
+```
+
+The site needs outbound HTTPS to `raw.githubusercontent.com` for the online
+list; without it, only the built-in list applies.
 
 The application decides the rest: which account is "support", how long the
 session lasts (Foundation: until the browser closes, 12 hours at most), and
